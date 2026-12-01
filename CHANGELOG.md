@@ -12,6 +12,47 @@ the app's top bar.
   colors and the camera. Add it under Settings → Printers with its access
   code. Not yet tried on every firmware; please report how it goes.
 
+## 0.22.2 — 2026-11-09
+
+### Fixed
+- **Two requests that stopped the hub.** A malformed cookie or a path of `//`
+  made the hub exit, without signing in. A request that goes wrong now gets an
+  error reply instead.
+- **Printer settings stay admin-only.** A path written as `/api//printer-setup`
+  let operators change printers and viewers read their settings.
+- **Kobra X: pause, resume and cancel are confirmed.** The hub waits for the
+  printer's status to show the change and says so if it doesn't, instead of
+  reporting success straight away.
+- **Kobra X: requests of one kind no longer take each other's answers,** and a
+  printer edited or tested while connecting doesn't leave a connection behind.
+- **Downloading a file missing from disk** gives an error instead of stopping the hub.
+- **Settings → Storage no longer holds everything up** while it adds up the disk.
+- **Sign-in lockouts are per address.** Wrong passwords could lock a known
+  account out for everyone.
+- **Uploads that break off** no longer leave a file open.
+
+## 0.22.1 — 2026-11-03
+
+### Added
+- **Settings → Storage shows the whole disk:** space in use, free space and disk
+  size, with how much of it is the hub's. The Library and Timelapses pages show
+  the free space too.
+
+## 0.22.0 — 2026-11-03
+
+### Added
+- **Timelapse settings per printer,** in Settings → Printers: take a frame every
+  layer, every 2, 5 or 10 layers, or on a timer, and choose the video's length.
+- **Size on disk:** the Library and Timelapses pages show their totals, and a new
+  **Settings → Storage** page breaks down what the hub keeps and the free space.
+
+### Changed
+- **Longer prints get longer timelapses.** The automatic length is 10 seconds plus
+  5 per hour printed, up to a minute, instead of about 10 seconds for everything.
+  Finished videos don't change.
+- A very long recording now thins out its frames and carries on, where it used to
+  stop taking frames at 3000 and miss the end of the print.
+
 ## 0.21.0 — 2026-11-03
 
 ### Fixed

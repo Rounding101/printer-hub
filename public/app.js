@@ -37,6 +37,14 @@ function toast(msg, bad = false) {
   setTimeout(() => el.remove(), 4000);
 }
 
+// "340 MB", for file sizes and totals.
+function bytesText(b) {
+  if (b == null) return '—';
+  if (b >= 1073741824) return `${(b / 1073741824).toFixed(1)} GB`;
+  if (b >= 1048576) return `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
+  return `${Math.max(1, Math.round(b / 1024))} KB`;
+}
+
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     method: opts.method || (opts.body ? 'POST' : 'GET'),
@@ -310,7 +318,7 @@ function showView() {
   // The old Totals page is now a tab of the job log.
   if (location.hash === '#totals') history.replaceState(null, '', '#jobs/items');
   const [view, arg] = (location.hash.slice(1) || 'printers').split('/');
-  const known = ['printers', 'control', 'library', 'jobs', 'timelapses', 'account', 'settings', 'users'].includes(view) ? view : 'printers';
+  const known = ['printers', 'control', 'library', 'jobs', 'timelapses', 'account', 'settings', 'users', 'storage'].includes(view) ? view : 'printers';
   if (known === 'control') {
     // Printers arrive over SSE; open once the card exists.
     const id = decodeURIComponent(arg || '');
@@ -318,13 +326,14 @@ function showView() {
   } else {
     Control.close();
   }
-  const navFor = { control: 'printers', users: 'settings' }[known] || known;
+  const navFor = { control: 'printers', users: 'settings', storage: 'settings' }[known] || known;
   document.querySelectorAll('.tabs a').forEach((a) => a.setAttribute('aria-current', a.dataset.view === navFor ? 'page' : 'false'));
   document.querySelectorAll('.view').forEach((el) => { el.hidden = !el.dataset.view.split(' ').includes(known); });
   if (known === 'jobs') Jobs.show(arg);
   if (known === 'library') Files.renderLibrary();
   if (known === 'account') Account.renderAccount();
   if (known === 'users') Account.renderUsers();
+  if (known === 'storage') renderStorage();
   if (known === 'timelapses') Timelapses.render();
   if (known === 'settings') {
     Setup.render();
@@ -333,6 +342,65 @@ function showView() {
   document.getElementById('me').setAttribute('aria-current', known === 'account' ? 'page' : 'false');
 }
 let pendingControl = null;
+
+// The disk report, shared by the pages that show it. Pass true after files change.
+let storageCache = null;
+function storageInfo(fresh) {
+  if (fresh || !storageCache || Date.now() - storageCache.at > 30000) {
+    storageCache = { at: Date.now(), report: api('/api/storage') };
+    storageCache.report.catch(() => { storageCache = null; });
+  }
+  return storageCache.report;
+}
+
+// Settings → Storage: what the hub keeps on disk.
+async function renderStorage() {
+  const body = document.getElementById('storage-body');
+  try {
+    const s = await storageInfo(true);
+    renderDisk(s);
+    const row = (label, href, count, bytes, strong) => {
+      const tr = document.createElement('tr');
+      const what = document.createElement('td');
+      if (href) what.append(Object.assign(document.createElement('a'), { href, textContent: label }));
+      else what.textContent = label;
+      const n = Object.assign(document.createElement('td'), { className: 'num', textContent: count == null ? '' : count.toLocaleString() });
+      const size = Object.assign(document.createElement('td'), { className: `num nowrap${strong ? ' strong' : ''}`, textContent: bytesText(bytes) });
+      tr.append(what, n, size);
+      return tr;
+    };
+    body.replaceChildren(
+      row('Print files', '#library', s.printFiles.count, s.printFiles.bytes),
+      row('Models', '#library', s.models.count, s.models.bytes),
+      row('Timelapses', '#timelapses', s.timelapses.count, s.timelapses.bytes),
+      row('Everything else (settings, job log)', null, null, s.other.bytes),
+      row('Total', null, null, s.total, true),
+    );
+  } catch (err) { toast(err.message, true); }
+}
+
+function renderDisk(s) {
+  const $ = (id) => document.getElementById(id);
+  $('disk-summary').hidden = !s.disk;
+  if (!s.disk) return;
+  const used = Math.max(0, s.disk.size - s.disk.free);
+  const other = Math.max(0, used - s.total);
+  const pct = (n) => `${(n / s.disk.size) * 100}%`;
+  const share = Math.round((used / s.disk.size) * 100);
+  $('disk-used').textContent = bytesText(used);
+  $('disk-free').textContent = bytesText(s.disk.free);
+  $('disk-size').textContent = bytesText(s.disk.size);
+  $('disk-l-hub').textContent = bytesText(s.total);
+  $('disk-l-other').textContent = bytesText(other);
+  $('disk-l-free').textContent = bytesText(s.disk.free);
+  const meter = $('disk-meter');
+  meter.setAttribute('aria-label', `${bytesText(used)} in use, ${share}% of ${bytesText(s.disk.size)}. ${bytesText(s.disk.free)} free.`);
+  const [hub, rest] = meter.children;
+  hub.style.width = pct(s.total);
+  hub.title = `Printer Hub: ${bytesText(s.total)}`;
+  rest.style.width = pct(other);
+  rest.title = `Everything else on this disk: ${bytesText(other)}`;
+}
 window.addEventListener('hashchange', showView);
 
 // ---- Live updates ---------------------------------------------------------------

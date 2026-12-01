@@ -10,6 +10,8 @@
 // https://github.com/dnviti/ha-generic-3dprinter-controller
 // (docs/protocol-elegoo-cc2.md), https://github.com/runnane/elegoo-web.
 const crypto = require('node:crypto');
+const http = require('node:http');
+const https = require('node:https');
 const mqtt = require('mqtt');
 const { PrinterDriver, baseUrl, HOST_FIELD, CAMERA_FIELD } = require('./base');
 
@@ -64,6 +66,28 @@ const SPEED_MODES = [{ value: 0, label: 'Silent' }, { value: 1, label: 'Balanced
 const PING_MS = 30000; // the printer drops quiet registrations after ~6 minutes
 const GAP_MS = 2000; // 3+ requests in quick succession trigger a cooldown that drops replies
 const CHUNK = 1024 * 1024;
+const UPLOAD_MS = 180000; // per chunk, as in Elegoo's SDK
+
+// One PUT on the given agent. Node's http never resends a request by itself;
+// fetch can, and it spreads requests over several connections.
+function put(url, agent, headers, body) {
+  return new Promise((resolve, reject) => {
+    const req = (url.protocol === 'https:' ? https : http).request(url, {
+      method: 'PUT', agent, headers: { ...headers, 'Content-Length': body.length }, signal: AbortSignal.timeout(UPLOAD_MS),
+    }, (res) => {
+      const parts = [];
+      res.on('data', (c) => parts.push(c));
+      res.on('error', reject);
+      res.on('end', () => {
+        let json = {};
+        try { json = JSON.parse(Buffer.concat(parts).toString()); } catch { /* not JSON, e.g. a 401 page */ }
+        resolve({ status: res.statusCode, body: json });
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
 
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
 // JSON.parse gives "__proto__" an own key; merging it would reach Object.prototype.
@@ -565,25 +589,26 @@ class ElegooDriver extends PrinterDriver {
     if (!/\.gcode$/i.test(filename)) throw new Error('The Centauri Carbon 2 prints .gcode files');
     if (!['idle', 'completed'].includes(this.state.status)) throw new Error('Printer must be idle to receive files');
     const md5 = crypto.createHash('md5').update(data).digest('hex');
-    for (let start = 0; start < data.length || start === 0; start += CHUNK) {
-      const end = Math.min(start + CHUNK, data.length);
-      const res = await fetch(`${this.http}/upload`, {
-        method: 'PUT',
-        headers: {
+    const url = new URL(`${this.http}/upload`);
+    const agent = new (url.protocol === 'https:' ? https : http).Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      for (let start = 0; start < data.length || start === 0; start += CHUNK) {
+        const end = Math.min(start + CHUNK, data.length);
+        const res = await put(url, agent, {
           'Content-Type': 'application/octet-stream',
           'Content-Range': `bytes ${start}-${Math.max(end - 1, 0)}/${data.length}`,
           'X-File-Name': filename,
           'X-File-MD5': md5,
           'X-Token': this.password,
-        },
-        body: data.subarray(start, end),
-        signal: AbortSignal.timeout(60000),
-      });
-      // Uploads check the access code (a wrong or missing X-Token is HTTP 401).
-      if (res.status === 401) throw new Error('The printer refused the access code for the upload');
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok || body.error_code) throw new Error(`Printer rejected the upload (${body.error_code ? `error ${body.error_code}` : `HTTP ${res.status}`})`);
-      if (end >= data.length) break;
+        }, data.subarray(start, end)).catch((err) => { throw new Error(`The upload was interrupted (${err.message}). Send the file again.`); });
+        // Uploads check the access code (a wrong or missing X-Token is HTTP 401).
+        if (res.status === 401) throw new Error('The printer refused the access code for the upload');
+        const code = res.body?.error_code;
+        if (code === 9004) throw new Error('The file’s checksum didn’t match on the printer (error 9004). Send the file again.');
+        if (res.status < 200 || res.status > 299 || code) throw new Error(`Printer rejected the upload (${code ? `error ${code}` : `HTTP ${res.status}`})`);
+      }
+    } finally {
+      agent.destroy();
     }
     this.fileRecords = null; // list again on next use
   }

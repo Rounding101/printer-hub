@@ -26,7 +26,7 @@ function idleStatus() {
 
 // `silent`: methods the printer never answers (and that change nothing).
 async function fakeCentauri({ code = '123456', clientLimit = false, silent = [] } = {}) {
-  const p = { status: idleStatus(), requests: [], uploads: [], seq: 100, clients: [], silent: new Set(silent) };
+  const p = { status: idleStatus(), requests: [], uploads: [], sockets: new Set(), dropAt: -1, uploadError: 0, seq: 100, clients: [], silent: new Set(silent) };
   // As a real CC2 lists them: color_map by G-code tool number, grams in total_filament_used.
   const files = p.files = [
     { filename: 'old.gcode', size: 10, create_time: 1, layer: 50, type: 'file', color_map: [{ color: '#36A8E1', name: 'PETG', t: 0 }, { color: '#FFFFFF', name: 'PLA', t: 1 }], total_filament_used: 30 },
@@ -45,6 +45,9 @@ async function fakeCentauri({ code = '123456', clientLimit = false, silent = [] 
       const chunks = [];
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
+        p.sockets.add(req.socket);
+        if (p.uploads.length === p.dropAt) { p.uploads.push({ dropped: true }); return req.socket.destroy(); }
+        if (p.uploadError) { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ error_code: p.uploadError })); }
         p.uploads.push({ range: req.headers['content-range'], name: req.headers['x-file-name'], md5: req.headers['x-file-md5'], token: req.headers['x-token'], size: Buffer.concat(chunks).length });
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ error_code: 0 }));
@@ -441,6 +444,30 @@ test('Elegoo CC2: no pause while heating, and an upload with a wrong code is exp
     await waitFor(d, (x) => x.online);
     d.cfg.accessCode = 'changed-on-the-printer';
     await assert.rejects(d.upload('a.gcode', Buffer.from('G28\n')), /refused the access code/);
+  });
+});
+
+// Found on a real CC2 (02.01.01.13): a 3 MB upload failed its checksum (9004).
+// fetch spread the chunks over several connections and may resend one by itself.
+test('Elegoo CC2: an upload uses one connection, never resends a chunk, and explains a bad checksum', async () => {
+  const data = crypto.randomBytes(5 * 1024 * 1024 + 7);
+  const fake = await fakeCentauri();
+  await withDriver(fake, {}, async (d) => {
+    await waitFor(d, (x) => x.online);
+    await d.upload('big.gcode', data);
+    assert.equal(fake.p.uploads.length, 6);
+    assert.equal(fake.p.sockets.size, 1);
+
+    // The connection drops after the second chunk arrives: fail, don't resend it.
+    fake.p.uploads.length = 0;
+    fake.p.dropAt = 1;
+    await assert.rejects(d.upload('big.gcode', data), /upload was interrupted/i);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(fake.p.uploads.length, 2);
+
+    fake.p.dropAt = -1;
+    fake.p.uploadError = 9004;
+    await assert.rejects(d.upload('big.gcode', data), /checksum.*9004/i);
   });
 });
 

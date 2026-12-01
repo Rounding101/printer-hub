@@ -406,7 +406,10 @@ test('Elegoo CC2: cancel skips queued requests and is not confirmed when nothing
     await Promise.all(queued);
   });
 
-  const printing = (fakeP) => Object.assign(fakeP.status.machine_status, { status: 2, sub_status: 2075 });
+  const printing = (fakeP) => {
+    Object.assign(fakeP.status.machine_status, { status: 2, sub_status: 2075, progress: 10 });
+    Object.assign(fakeP.status.print_status, { current_layer: 12, print_duration: 600 });
+  };
   const mute = await fakeCentauri({ silent: [1021, 1022] });
   printing(mute.p);
   await withDriver(mute, {}, async (d) => {
@@ -468,6 +471,33 @@ test('Elegoo CC2: an upload uses one connection, never resends a chunk, and expl
     fake.p.dropAt = -1;
     fake.p.uploadError = 9004;
     await assert.rejects(d.upload('big.gcode', data), /checksum.*9004/i);
+  });
+});
+
+// Found on a real CC2 (02.01.01.13): about 12 minutes of bed leveling before the
+// first layer showed as "printing", so Pause was offered too early.
+test('Elegoo CC2: leveling before the first layer is preparing, and can’t be paused', async () => {
+  const at = (sub_status, print_status, progress = 0) => mapStatus({ machine_status: { status: 2, sub_status, progress }, print_status }).status;
+  const start = { current_layer: 0, print_duration: 0 };
+  assert.equal(at(9999, start), 'preparing'); // a stage the driver doesn't know
+  assert.equal(at(2401, start), 'preparing');
+  assert.equal(at(1045, start), 'heating');
+  assert.equal(at(2502, start), 'paused');
+  assert.equal(at(9999, { current_layer: 1, print_duration: 0 }), 'printing');
+  assert.equal(at(9999, { current_layer: 0, print_duration: 100 }), 'printing');
+  assert.equal(at(9999, start, 2), 'printing');
+  assert.equal(at(9999, {}), 'printing'); // not reported: don't block Pause for the whole print
+
+  const fake = await fakeCentauri();
+  Object.assign(fake.p.status.machine_status, { status: 2, sub_status: 9999, progress: 0 });
+  Object.assign(fake.p.status.print_status, { filename: 'cube.gcode', ...start });
+  await withDriver(fake, {}, async (d) => {
+    await waitFor(d, (x) => x.status === 'preparing' && x.job?.file === 'cube.gcode');
+    await assert.rejects(d.pause(), /gets ready/);
+    assert.equal(fake.p.requests.filter((r) => r.method === 1021).length, 0);
+    fake.p.push({ print_status: { current_layer: 1, print_duration: 5 } });
+    await waitFor(d, (x) => x.status === 'printing');
+    await d.cancel();
   });
 });
 

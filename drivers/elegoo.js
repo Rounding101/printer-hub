@@ -135,7 +135,14 @@ function mapStatus(s) {
   const exc = (ms.exception_status || []).find((c) => CRITICAL.has(c));
   if (exc != null || ms.status === 14) return { status: 'error', error: EXCEPTIONS[exc] || (exc != null ? `Printer error ${exc}` : 'Emergency stop') };
   const ps = String(s.print_status?.state || '').toLowerCase();
-  if (ms.status === 2) return { status: SUB[ms.sub_status] || 'printing' };
+  if (ms.status === 2) {
+    const status = SUB[ms.sub_status] || 'printing';
+    // Leveling and other setup come before the first layer. Only when the
+    // printer reports all of this as zero: a file without layers still prints.
+    const p = s.print_status || {};
+    if (status === 'printing' && p.current_layer === 0 && p.print_duration === 0 && ms.progress === 0) return { status: 'preparing', stage: 'Getting ready to print' };
+    return { status };
+  }
   if (ms.status === 1 || ms.status == null) {
     if (ms.sub_status === 2077 || ['complete', 'completed', 'finished'].includes(ps)) return { status: 'completed' };
     return { status: 'idle' };
@@ -486,10 +493,11 @@ class ElegooDriver extends PrinterDriver {
   async pause() {
     // Seen on 02.01.01.07: a pause sent while preheating isn't answered, and the
     // printer carries it out minutes later. Refuse it rather than leave one pending.
+    if (this.state.status === 'preparing') throw new Error('The printer can’t pause while it gets ready to print. Pause once it’s printing, or cancel.');
     if (this.state.status === 'heating') throw new Error('The printer can’t pause while it heats up for a print. Pause once it’s printing, or cancel.');
     await this.command(METHOD.PAUSE, {}, (s) => ['pausing', 'paused'].includes(s.status), 'pause');
   }
-  async resume() { await this.command(METHOD.RESUME, {}, (s) => ['printing', 'heating'].includes(s.status), 'resume'); }
+  async resume() { await this.command(METHOD.RESUME, {}, (s) => ['printing', 'heating', 'preparing'].includes(s.status), 'resume'); }
   async cancel() { await this.command(METHOD.STOP, {}, (s) => ['cancelling', 'idle'].includes(s.status), 'cancel'); }
 
   async setLight(on) {

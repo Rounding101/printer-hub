@@ -26,7 +26,7 @@ function idleStatus() {
 
 // `silent`: methods the printer never answers (and that change nothing).
 async function fakeCentauri({ code = '123456', clientLimit = false, silent = [] } = {}) {
-  const p = { status: idleStatus(), requests: [], uploads: [], sockets: new Set(), dropAt: -1, uploadError: 0, seq: 100, clients: [], silent: new Set(silent) };
+  const p = { status: idleStatus(), requests: [], uploads: [], sockets: new Set(), dropAt: -1, uploadError: 0, uploadReply: null, seq: 100, clients: [], silent: new Set(silent) };
   // As a real CC2 lists them: color_map by G-code tool number, grams in total_filament_used.
   const files = p.files = [
     { filename: 'old.gcode', size: 10, create_time: 1, layer: 50, type: 'file', color_map: [{ color: '#36A8E1', name: 'PETG', t: 0 }, { color: '#FFFFFF', name: 'PLA', t: 1 }], total_filament_used: 30 },
@@ -47,6 +47,7 @@ async function fakeCentauri({ code = '123456', clientLimit = false, silent = [] 
       req.on('end', () => {
         p.sockets.add(req.socket);
         if (p.uploads.length === p.dropAt) { p.uploads.push({ dropped: true }); return req.socket.destroy(); }
+        if (p.uploadReply && p.uploads.length === p.uploadReply.at) { res.writeHead(p.uploadReply.status); return res.end(p.uploadReply.body); }
         if (p.uploadError) { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ error_code: p.uploadError })); }
         p.uploads.push({ range: req.headers['content-range'], name: req.headers['x-file-name'], md5: req.headers['x-file-md5'], token: req.headers['x-token'], size: Buffer.concat(chunks).length });
         res.setHeader('Content-Type', 'application/json');
@@ -471,6 +472,29 @@ test('Elegoo CC2: an upload uses one connection, never resends a chunk, and expl
     fake.p.dropAt = -1;
     fake.p.uploadError = 9004;
     await assert.rejects(d.upload('big.gcode', data), /checksum.*9004/i);
+  });
+});
+
+// Found on a real CC2 (02.01.01.13): some uploads fail with HTTP 408, cause unknown.
+test('Elegoo CC2: a failed upload says which part failed, without the access code', async () => {
+  const data = crypto.randomBytes(3 * 1024 * 1024);
+  const fake = await fakeCentauri();
+  await withDriver(fake, {}, async (d) => {
+    await waitFor(d, (x) => x.online);
+    fake.p.uploadReply = { at: 2, status: 408, body: `<html><h1>Request\n Timeout</h1> 123456 ${'x'.repeat(500)}</html>` };
+    await assert.rejects(d.upload('big.gcode', data), (err) => {
+      assert.match(err.message, /HTTP 408; part 3 of 3 failed after \d+\.\d s; earlier parts took \d+\.\d, \d+\.\d s.*; reply: Request Timeout … x+\)$/);
+      assert.ok(!err.message.includes('123456'));
+      assert.ok(err.message.length < 320);
+      return true;
+    });
+    assert.equal(fake.p.uploads.length, 2); // the failed part isn't resent
+
+    // A dropped connection says which part too.
+    fake.p.uploadReply = null;
+    fake.p.uploads.length = 0;
+    fake.p.dropAt = 0;
+    await assert.rejects(d.upload('big.gcode', data), /interrupted \(.*; part 1 of 3 failed after \d+\.\d s\)/);
   });
 });
 

@@ -75,13 +75,15 @@ function put(url, agent, headers, body) {
     const req = (url.protocol === 'https:' ? https : http).request(url, {
       method: 'PUT', agent, headers: { ...headers, 'Content-Length': body.length }, signal: AbortSignal.timeout(UPLOAD_MS),
     }, (res) => {
+      const early = !req.writableFinished; // answered before all of the body was sent
       const parts = [];
       res.on('data', (c) => parts.push(c));
       res.on('error', reject);
       res.on('end', () => {
+        const text = Buffer.concat(parts).toString();
         let json = {};
-        try { json = JSON.parse(Buffer.concat(parts).toString()); } catch { /* not JSON, e.g. a 401 page */ }
-        resolve({ status: res.statusCode, body: json });
+        try { json = JSON.parse(text); } catch { /* not JSON, e.g. a 401 page */ }
+        resolve({ status: res.statusCode, body: json, text, early });
       });
     });
     req.on('error', reject);
@@ -89,6 +91,7 @@ function put(url, agent, headers, body) {
   });
 }
 
+const seconds = (since) => ((Date.now() - since) / 1000).toFixed(1);
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
 // JSON.parse gives "__proto__" an own key; merging it would reach Object.prototype.
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype']);
@@ -599,21 +602,34 @@ class ElegooDriver extends PrinterDriver {
     const md5 = crypto.createHash('md5').update(data).digest('hex');
     const url = new URL(`${this.http}/upload`);
     const agent = new (url.protocol === 'https:' ? https : http).Agent({ keepAlive: true, maxSockets: 1 });
+    const total = Math.max(1, Math.ceil(data.length / CHUNK));
+    const times = []; // seconds each part took
+    // Where and how an upload failed, for its error message.
+    const detail = (began, res) => {
+      const earlier = times.length ? `; earlier parts took ${times.join(', ')} s` : '';
+      let text = (res?.text || '').replace(/<[^>]*>/g, ' ');
+      if (this.password) text = text.replaceAll(this.password, '…'); // never show the access code
+      text = text.replace(/\s+/g, ' ').trim().slice(0, 120);
+      return `part ${times.length + 1} of ${total} failed after ${seconds(began)} s${earlier}`
+        + `${res?.early ? '; the printer answered before the whole part was sent' : ''}${text ? `; reply: ${text}` : ''}`;
+    };
     try {
       for (let start = 0; start < data.length || start === 0; start += CHUNK) {
         const end = Math.min(start + CHUNK, data.length);
+        const began = Date.now();
         const res = await put(url, agent, {
           'Content-Type': 'application/octet-stream',
           'Content-Range': `bytes ${start}-${Math.max(end - 1, 0)}/${data.length}`,
           'X-File-Name': filename,
           'X-File-MD5': md5,
           'X-Token': this.password,
-        }, data.subarray(start, end)).catch((err) => { throw new Error(`The upload was interrupted (${err.message}). Send the file again.`); });
+        }, data.subarray(start, end)).catch((err) => { throw new Error(`The upload was interrupted (${err.message}; ${detail(began)}). Send the file again.`); });
         // Uploads check the access code (a wrong or missing X-Token is HTTP 401).
         if (res.status === 401) throw new Error('The printer refused the access code for the upload');
         const code = res.body?.error_code;
-        if (code === 9004) throw new Error('The file’s checksum didn’t match on the printer (error 9004). Send the file again.');
-        if (res.status < 200 || res.status > 299 || code) throw new Error(`Printer rejected the upload (${code ? `error ${code}` : `HTTP ${res.status}`})`);
+        if (code === 9004) throw new Error(`The file’s checksum didn’t match on the printer (error 9004; ${detail(began, res)}). Send the file again.`);
+        if (res.status < 200 || res.status > 299 || code) throw new Error(`Printer rejected the upload (${code ? `error ${code}` : `HTTP ${res.status}`}; ${detail(began, res)})`);
+        times.push(seconds(began));
       }
     } finally {
       agent.destroy();

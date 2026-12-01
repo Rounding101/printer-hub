@@ -123,10 +123,11 @@ Your printers, accounts and history are kept.
 
 ¹ Pause, resume and cancel; PrusaLink has no manual-control API. ² Prusa
 printers have no local camera stream, but you can add any MJPEG camera URL.
-³ Tested on a real printer (firmware 02.01.01.07): status, files, light,
-camera stream, uploads, starting and cancelling a print, and the part fan.
-Pausing and resuming mid-print, a print running to the end, multi-color tray
-choice and the other manual controls are tested against a simulated printer
+³ Tested on a real printer. Firmware 02.01.01.13: status, camera, uploads, a
+one-color print sliced by the hub and printed to the end, its tray choice, and
+pause and resume. Firmware 02.01.01.07: light, cancelling and the part fan.
+Two uploads also failed on 02.01.01.13, for a reason not yet known. Multi-color
+prints and the other manual controls are tested against a simulated printer
 only.
 
 Slicing covers about **1,000 printer profiles from 64 brands** (everything

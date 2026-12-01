@@ -113,8 +113,10 @@ printer's screen instead. If the printer switches trays by itself mid-print
 **Pause, resume and cancel** count as done when the printer answers or its
 status changes to match. If neither happens within 15 seconds, the hub says the
 command wasn't confirmed instead of reporting success. The Pause button is
-hidden while the printer heats up for a print, because the printer holds such a
-pause and carries it out minutes later. Cancel works at any time.
+hidden while the printer gets ready for a print (heating, bed leveling), because
+it held a pause sent while heating and carried it out minutes later. Leveling
+took about 12 minutes in one test and shows as Preparing. Cancel works at any
+time.
 
 Uploads use the access code too; with a wrong one the printer refuses them.
 

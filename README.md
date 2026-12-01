@@ -126,9 +126,11 @@ printers have no local camera stream, but you can add any MJPEG camera URL.
 ³ Tested on a real printer. Firmware 02.01.01.13: status, camera, uploads, a
 one-color print sliced by the hub and printed to the end, its tray choice, and
 pause and resume. Firmware 02.01.01.07: light, cancelling and the part fan.
-Two uploads also failed on 02.01.01.13, for a reason not yet known. Multi-color
-prints and the other manual controls are tested against a simulated printer
-only.
+Some uploads fail on 02.01.01.13, for a reason not yet known: of 30 uploads of
+one 3 MB file, 28 worked and 2 failed with HTTP 408, and sending it again
+worked. Before that, another 3 MB file failed twice (error 9004, then HTTP 408)
+and hasn’t been retried since. Multi-color prints and the other manual controls
+are tested against a simulated printer only.
 
 Slicing covers about **1,000 printer profiles from 64 brands** (everything
 OrcaSlicer ships), and generic Klipper/Marlin profiles for anything else.

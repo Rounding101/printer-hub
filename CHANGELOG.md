@@ -3,6 +3,14 @@
 What changed in each version. The running version is shown under the name in
 the app's top bar.
 
+## Unreleased
+
+### Fixed
+- **Klipper: layers and time left on older or vendor Klipper** (e.g. FLSUN T1).
+  Without `print_stats.info`, layers come from the file's metadata and the
+  nozzle's Z instead of showing 0 of 0, and time left blends the slicer's
+  estimate with the file progress so it no longer reaches 0 before the print ends.
+
 ## 0.22.2 — 2026-11-09
 
 ### Fixed

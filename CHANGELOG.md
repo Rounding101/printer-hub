@@ -18,6 +18,9 @@ the app's top bar.
   an AD5X with firmware 3.1.8-1.1.1.
 - **Files for the AD5X and the Adventurer 5M aren't mixed up:** each is refused
   on the other, and an AD5X uses the AD5X slicer profile.
+- **G-code reaches the AD5X:** it's sent as a .gcode.3mf, like OrcaSlicer does,
+  because the AD5X said yes to a plain .gcode and then didn't keep it. The hub
+  now checks that the printer lists the file before calling the send done.
 
 ### Fixed
 - **Klipper: layers and time left on older or vendor Klipper** (e.g. FLSUN T1).

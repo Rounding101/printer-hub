@@ -14,6 +14,11 @@
 const net = require('node:net');
 const { PrinterDriver, HOST_FIELD, CAMERA_FIELD } = require('./base');
 const { postMultipart } = require('../lib/multipart');
+const { gcodeTo3mf, wrappedName } = require('../lib/gcode3mf');
+
+// The characters the printer's HTTP API refuses in file names, as OrcaSlicer
+// replaces them: <>[]:/\|?*" and control characters.
+const safeFileName = (name) => String(name).replace(/[<>[\]:/\\|?*"\x00-\x1f]/g, '_');
 
 const HTTP_PORT = 8898;
 const TCP_PORT = 8899;
@@ -127,7 +132,7 @@ class FlashForgeDriver extends PrinterDriver {
   // ---- HTTP API (port 8898) ----------------------------------------------
 
   async post(path, extra = {}) {
-    const res = await fetch(`http://${this.cfg.host}:${HTTP_PORT}${path}`, {
+    const res = await fetch(`http://${this.cfg.host}:${this.httpPort || HTTP_PORT}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ serialNumber: this.cfg.serialNumber, checkCode: this.cfg.checkCode, ...extra }),
@@ -352,7 +357,9 @@ class FlashForgeDriver extends PrinterDriver {
     const options = [{ key: 'autoLevel', label: 'Auto-level before printing', default: !!this.cfg.levelBeforePrint }];
     if (!this.ad5x || this.mode !== 'http') return { colors: [], slots: [], options };
     const [list, { detail }] = await Promise.all([this.post('/gcodeList'), this.post('/detail')]);
-    const entry = (list.gcodeListDetail || []).find((f) => f.gcodeFileName === fileName);
+    // The hub sends .gcode to the AD5X wrapped as .gcode.3mf (see upload).
+    const names = /\.gcode$/i.test(fileName) ? [fileName, safeFileName(wrappedName(fileName))] : [fileName];
+    const entry = names.map((n) => (list.gcodeListDetail || []).find((f) => f.gcodeFileName === n)).find(Boolean);
     if (!entry) {
       throw new Error(`The AD5X only reports colors for its 10 most recent files, and ${fileName} isn't one of them. Send it to the printer again, then print it.`);
     }
@@ -365,7 +372,7 @@ class FlashForgeDriver extends PrinterDriver {
       const best = [...(same.length ? same : ready)].sort((a, b) => colorDistance(a.color, color) - colorDistance(b.color, color))[0];
       return { index: t.toolId, color, material: t.materialName || '', grams: t.filamentWeight || 0, slot: best ? best.index : null };
     });
-    return { colors, slots, options };
+    return { colors, slots, options, file: entry.gcodeFileName };
   }
 
   async startPrint(fileName, { mapping, autoLevel = !!this.cfg.levelBeforePrint } = {}) {
@@ -389,7 +396,7 @@ class FlashForgeDriver extends PrinterDriver {
       };
     });
     await this.post('/printGcode', {
-      fileName,
+      fileName: opts.file || fileName,
       levelingBeforePrint: !!autoLevel,
       flowCalibration: false,
       firstLayerInspection: false,
@@ -403,8 +410,15 @@ class FlashForgeDriver extends PrinterDriver {
   async upload(fileName, data) {
     if (this.mode !== 'http') throw new Error('Needs serialNumber + checkCode in config to upload files');
     if (!/\.(gcode|gx|3mf)$/i.test(fileName)) throw new Error('FlashForge printers accept .gcode, .gx and .3mf files');
-    const res = await postMultipart(`http://${this.cfg.host}:${HTTP_PORT}/uploadGcode`, {
-      file: { field: 'gcodeFile', name: fileName, data },
+    // The AD5X says yes to a plain .gcode and then often doesn't keep it, so
+    // send it the way OrcaSlicer does: wrapped in a .gcode.3mf.
+    let name = fileName;
+    if (this.ad5x && /\.gcode$/i.test(fileName)) {
+      name = wrappedName(fileName);
+      data = gcodeTo3mf(data).data;
+    }
+    const res = await postMultipart(`http://${this.cfg.host}:${this.httpPort || HTTP_PORT}/uploadGcode`, {
+      file: { field: 'gcodeFile', name: safeFileName(name), data },
       expectContinue: true,
       headers: {
         serialNumber: this.cfg.serialNumber,
@@ -413,12 +427,26 @@ class FlashForgeDriver extends PrinterDriver {
         printNow: 'false',
         levelingBeforePrint: 'false',
         flowCalibration: 'false',
+        firstLayerInspection: 'false',
+        timeLapseVideo: 'false',
         useMatlStation: 'false',
         gcodeToolCnt: '0',
         materialMappings: Buffer.from('[]').toString('base64'),
       },
     });
     if (res.code !== 0) throw new Error(res.message || `Printer rejected the upload (code ${res.code})`);
+    if (this.ad5x) await this.confirmUpload(safeFileName(name));
+  }
+
+  // The printer's "success" doesn't mean it kept the file: wait for it to be
+  // listed (a .gcode.3mf takes a few seconds).
+  async confirmUpload(name, { tries = 10, delayMs = 1500 } = {}) {
+    for (let i = 0; i < tries; i++) {
+      const list = await this.post('/gcodeList').catch(() => null);
+      if ((list?.gcodeList || []).includes(name) || (list?.gcodeListDetail || []).some((f) => f.gcodeFileName === name)) return;
+      if (i < tries - 1) await new Promise((r) => setTimeout(r, delayMs));
+    }
+    throw new Error(`The printer accepted ${name} but doesn't list it. Send it again, or send it from your slicer.`);
   }
 
   cameraUrl() {

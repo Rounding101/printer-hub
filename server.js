@@ -203,7 +203,8 @@ async function planFilament(job, phase) {
   const multi = !!p.state.slots?.length;
   let colors = null;
   const ls = p.hubStart;
-  if (ls && ls.file === job.file && Date.now() - ls.at < 30 * 60 * 1000 && ls.perSlot?.length) colors = ls.perSlot;
+  const sameFile = ls && (ls.file === job.file || `${ls.file}.3mf` === job.file); // AD5X: wrapped as .gcode.3mf
+  if (sameFile && Date.now() - ls.at < 30 * 60 * 1000 && ls.perSlot?.length) colors = ls.perSlot;
   if (!colors && multi) {
     try {
       colors = withLibraryGrams(job.file, (await p.printOptions(job.file)).colors);

@@ -22,7 +22,7 @@ class MoonrakerDriver extends PrinterDriver {
     super(cfg, opts);
     this.base = baseUrl(cfg.host, 7125);
     this.limits = { nozzle: Number(cfg.maxNozzle) || 300, bed: Number(cfg.maxBed) || 120, jog: 100 };
-    this.fileInfo = new Map(); // file -> { estimate, thumb }
+    this.fileInfo = new Map(); // file -> { estimate, thumb, layers, start/end byte }, for the current job
     this.state.capabilities = {
       pause: true, resume: true, cancel: true, light: !!cfg.lightPin, files: true,
       control: { jog: true, home: true, motorsOff: true, temps: ['nozzle', 'bed'], fans: ['part'], speed: 'percent', limits: this.limits },
@@ -63,10 +63,55 @@ class MoonrakerDriver extends PrinterDriver {
         const m = await this.request(`/server/files/metadata?filename=${encodeURIComponent(file)}`);
         const thumb = (m.thumbnails || []).sort((a, b) => b.width - a.width)[0];
         const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : '';
-        this.fileInfo.set(file, { estimate: m.estimated_time || null, thumb: thumb ? `${dir}${thumb.relative_path}` : null });
+        const num = (v) => (Number(v) > 0 ? Number(v) : null);
+        this.fileInfo.set(file, {
+          estimate: num(m.estimated_time),
+          thumb: thumb ? `${dir}${thumb.relative_path}` : null,
+          layerCount: num(m.layer_count),
+          firstLayerHeight: num(m.first_layer_height),
+          layerHeight: num(m.layer_height),
+          objectHeight: num(m.object_height),
+          startByte: num(m.gcode_start_byte),
+          endByte: num(m.gcode_end_byte),
+        });
       } catch { /* no metadata for this file */ }
     }
     return this.fileInfo.get(file);
+  }
+
+  // Older and vendor Klipper (e.g. FLSUN T1 on Klipper 1.0.9.8) has no
+  // print_stats.info, so layers come from the file's metadata and the G-code Z.
+  layers(ps, s, meta, status) {
+    if (ps.info?.total_layer) return { layer: ps.info.current_layer || 0, total: ps.info.total_layer };
+    if (!meta) return { layer: 0, total: 0 };
+    const lh = meta.layerHeight;
+    const first = meta.firstLayerHeight || lh;
+    const total = meta.layerCount || (lh && meta.objectHeight ? Math.ceil((meta.objectHeight - first) / lh) + 1 : 0);
+    if (!total) return { layer: 0, total: 0 };
+    if (status === 'completed') return { layer: total, total };
+    // Nothing printed yet: the head is still parked or homing.
+    if (!lh || status === 'heating' || !(ps.print_duration > 0)) return { layer: 0, total };
+    // Pause macros usually lift the nozzle, so keep the layer it paused on.
+    if (status === 'paused' && this.lastLayer) return { layer: this.lastLayer, total };
+    const z = s.gcode_move?.gcode_position?.[2];
+    if (typeof z !== 'number') return { layer: 0, total };
+    this.lastLayer = Math.min(total, Math.max(1, 1 + Math.round((z - first) / lh)));
+    return { layer: this.lastLayer, total };
+  }
+
+  // Time left: the slicer's estimate early on, the file progress later on.
+  // Slicer estimates often run short; once one runs out the job isn't done.
+  remaining(elapsed, progress, s, meta) {
+    let p = progress / 100;
+    const pos = s.virtual_sdcard?.file_position;
+    if (meta?.startByte && meta?.endByte > meta.startByte && pos > 0) {
+      p = Math.min(1, Math.max(0, (pos - meta.startByte) / (meta.endByte - meta.startByte)));
+    }
+    const fromFile = p > 0.01 && elapsed > 0 ? elapsed / p - elapsed : null;
+    const fromSlicer = meta?.estimate ? Math.max(0, meta.estimate - elapsed) : null;
+    if (fromSlicer == null) return fromFile == null ? null : Math.round(fromFile);
+    if (fromFile == null) return Math.round(fromSlicer);
+    return Math.round(fromSlicer * (1 - p) + fromFile * p);
   }
 
   async poll() {
@@ -89,10 +134,11 @@ class MoonrakerDriver extends PrinterDriver {
     }
 
     const file = ['printing', 'heating', 'paused', 'completed'].includes(status) ? ps.filename : null;
+    if (!file) { this.fileInfo.clear(); this.lastLayer = 0; } // metadata is read once per job
     const meta = await this.fileMeta(file);
     const elapsed = ps.print_duration || 0;
-    const remaining = meta?.estimate ? Math.max(0, meta.estimate - elapsed)
-      : progress > 1 ? Math.round(elapsed / (progress / 100) - elapsed) : null;
+    const remaining = this.remaining(elapsed, progress, s, meta);
+    const layers = this.layers(ps, s, meta, status);
     this.thumb = meta?.thumb || null;
     if (this.webcam === undefined) this.webcam = await this.findWebcam();
 
@@ -113,8 +159,8 @@ class MoonrakerDriver extends PrinterDriver {
       job: file ? {
         file,
         progress: Math.round(progress * 10) / 10,
-        layer: ps.info?.current_layer || 0,
-        totalLayers: ps.info?.total_layer || 0,
+        layer: layers.layer,
+        totalLayers: layers.total,
         elapsed,
         remaining,
         thumb: !!this.thumb,

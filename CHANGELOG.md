@@ -12,6 +12,12 @@ the app's top bar.
   colors and the camera. Add it under Settings → Printers with its access
   code. Not yet tried on every firmware; please report how it goes.
 
+### Fixed
+- **Klipper: layers and time left on older or vendor Klipper** (e.g. FLSUN T1).
+  Without `print_stats.info`, layers come from the file's metadata and the
+  nozzle's Z instead of showing 0 of 0, and time left blends the slicer's
+  estimate with the file progress so it no longer reaches 0 before the print ends.
+
 ## 0.22.2 — 2026-11-09
 
 ### Fixed

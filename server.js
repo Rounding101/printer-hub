@@ -219,7 +219,7 @@ library.on('change', () => { broadcast('library', libraryView()); broadcast('fol
 
 // Refuses print files sliced for a different printer.
 function assertFits(item, printer) {
-  const fit = checkFile(item, printer.cfg, printer.state.name);
+  const fit = checkFile(item, printer.cfg, printer.state.name, printer.state.model);
   if (!fit.ok) throw new Error(`${item.name} ${fit.reason}. Slice it for this printer instead.`);
 }
 
@@ -227,7 +227,7 @@ function assertFits(item, printer) {
 const libraryView = () => library.list().map((i) => (i.kind === 'model' ? i : {
   ...i,
   fits: Object.fromEntries([...printers.values()].map((p) => {
-    const f = checkFile(i, p.cfg, p.state.name);
+    const f = checkFile(i, p.cfg, p.state.name, p.state.model);
     return [p.state.id, { ok: f.ok, unknown: !!f.unknown, reason: f.reason || null }];
   })),
 }));
@@ -247,8 +247,12 @@ jobs.quantityHint = (file) => library.findByName(file)?.copies ?? null;
 
 const SLICER_URL = process.env.SLICER_URL || config.slicerUrl || null;
 // The Orca machine preset a printer slices with: its own choice in Settings,
-// else its type's default (FlashForge and Anycubic have one).
-const slicerProfileFor = (p) => p.cfg.slicer || DRIVERS[p.cfg.type]?.meta?.slicer || null;
+// else its type's default for the model it reports (FlashForge and Anycubic have one).
+function slicerProfileFor(p) {
+  const meta = DRIVERS[p.cfg.type]?.meta;
+  const byModel = meta?.slicerByModel?.find((m) => new RegExp(`\\b${m.model}\\b`, 'i').test(p.state.model || ''));
+  return p.cfg.slicer || byModel?.slicer || meta?.slicer || null;
+}
 
 async function slicerCall(pathname, body, timeoutMs = 10000) {
   if (!SLICER_URL) throw new Error('No slicer service configured');

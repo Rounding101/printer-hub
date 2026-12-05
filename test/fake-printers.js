@@ -18,9 +18,11 @@ function listen(handler, port = 0) {
 
 // ---- Moonraker -----------------------------------------------------------------
 
-async function fakeMoonraker({ apiKey, port } = {}) {
+// info: false acts like older or vendor Klipper (FLSUN T1) whose print_stats has
+// no info block, so layers come from the file metadata and the G-code Z.
+async function fakeMoonraker({ apiKey, port, info = true } = {}) {
   const p = {
-    state: 'standby', filename: '', progress: 0, duration: 0, light: 0,
+    state: 'standby', filename: '', progress: 0, duration: 0, light: 0, z: 0, estimate: 3600,
     ext: { temperature: 24, target: 0 }, bed: { temperature: 23, target: 0 },
     files: [{ path: 'cube.gcode', modified: 2, size: 1000 }, { path: 'old/part.gcode', modified: 1, size: 500 }],
     gcode: [], calls: [],
@@ -35,15 +37,17 @@ async function fakeMoonraker({ apiKey, port } = {}) {
       case '/printer/objects/query': {
         const status = {
           webhooks: { state: 'ready', state_message: 'Printer is ready' },
-          print_stats: { state: p.state, filename: p.filename, print_duration: p.duration, message: '', info: { current_layer: Math.round(p.progress * 100), total_layer: 100 } },
-          virtual_sdcard: { progress: p.progress },
+          print_stats: { state: p.state, filename: p.filename, print_duration: p.duration, message: '', ...(info ? { info: { current_layer: Math.round(p.progress * 100), total_layer: 100 } } : {}) },
+          virtual_sdcard: { progress: p.progress, file_position: Math.round(1000 + p.progress * 10000) },
           display_status: { progress: p.progress },
-          extruder: p.ext, heater_bed: p.bed, fan: { speed: 0.5 }, gcode_move: { speed_factor: 1.25 },
+          extruder: p.ext, heater_bed: p.bed, fan: { speed: 0.5 }, gcode_move: { speed_factor: 1.25, gcode_position: [100, 100, p.z, 0] },
         };
         if (url.search.includes('output_pin%20caselight') || url.search.includes('output_pin caselight')) status['output_pin caselight'] = { value: p.light };
         return ok({ eventtime: 1, status });
       }
-      case '/server/files/metadata': return ok({ estimated_time: 3600, thumbnails: [{ width: 32, relative_path: '.thumbs/cube-32x32.png' }, { width: 300, relative_path: '.thumbs/cube-300x300.png' }] });
+      case '/server/files/metadata': return ok({
+        estimated_time: p.estimate, layer_count: 50, first_layer_height: 0.3, layer_height: 0.2, object_height: 10.1,
+        gcode_start_byte: 1000, gcode_end_byte: 11000, thumbnails: [{ width: 32, relative_path: '.thumbs/cube-32x32.png' }, { width: 300, relative_path: '.thumbs/cube-300x300.png' }] });
       case '/server/files/list':
         if (url.searchParams.get('root') === 'timelapse') return ok([{ path: 'timelapse_cube_202610311200.mp4', modified: 1793450000, size: 4 }, { path: 'frame.jpg', modified: 1, size: 1 }]);
         return ok(p.files);

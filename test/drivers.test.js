@@ -99,6 +99,70 @@ test('Moonraker: heating before the first layer reads as heating', async () => {
   });
 });
 
+test('Moonraker: layers come from print_stats.info when Klipper reports them', async () => {
+  const fake = await fakeMoonraker();
+  Object.assign(fake.p, { state: 'printing', filename: 'cube.gcode', progress: 0.4, duration: 600, z: 9 });
+  await withDriver(MoonrakerDriver, {}, fake, async (d) => {
+    const s = await waitFor(d, (x) => x.status === 'printing');
+    assert.equal(s.job.layer, 40); // info wins over metadata and Z
+    assert.equal(s.job.totalLayers, 100);
+  });
+});
+
+test('Moonraker without print_stats.info: layers from file metadata and Z', async () => {
+  const fake = await fakeMoonraker({ info: false });
+  Object.assign(fake.p, { state: 'printing', filename: 'cube.gcode', progress: 0, duration: 0, z: 5, ext: { temperature: 120, target: 215 } });
+  await withDriver(MoonrakerDriver, {}, fake, async (d) => {
+    let s = await waitFor(d, (x) => x.status === 'heating');
+    assert.equal(s.job.layer, 0); // not started: Z is wherever homing left it
+    assert.equal(s.job.totalLayers, 50); // layer_count from the metadata
+
+    Object.assign(fake.p, { progress: 0.25, duration: 900, z: 0.3, ext: { temperature: 215, target: 215 } });
+    s = await waitFor(d, (x) => x.status === 'printing');
+    assert.equal(s.job.layer, 1); // first layer height
+
+    fake.p.z = 2.1; // 0.3 + 9 × 0.2
+    s = await waitFor(d, (x) => x.job?.layer === 10);
+    assert.equal(s.job.totalLayers, 50);
+
+    fake.p.state = 'paused';
+    fake.p.z = 30; // pause macro lifted the nozzle
+    s = await waitFor(d, (x) => x.status === 'paused');
+    assert.equal(s.job.layer, 10);
+
+    Object.assign(fake.p, { state: 'printing', z: 2.1 });
+    await waitFor(d, (x) => x.status === 'printing');
+    Object.assign(fake.p, { state: 'complete', progress: 1, z: 200 }); // parked high
+    s = await waitFor(d, (x) => x.status === 'completed');
+    assert.equal(s.job.layer, 50);
+
+    // Metadata is read once per job, and again for the next job.
+    const reads = () => fake.p.calls.filter((c) => c === 'GET /server/files/metadata').length;
+    assert.equal(reads(), 1);
+    Object.assign(fake.p, { state: 'standby', filename: '' });
+    await waitFor(d, (x) => x.status === 'idle');
+    Object.assign(fake.p, { state: 'printing', filename: 'cube.gcode', progress: 0.1, duration: 60, z: 0.5 });
+    s = await waitFor(d, (x) => x.status === 'printing');
+    assert.equal(s.job.layer, 2);
+    assert.equal(reads(), 2);
+  });
+});
+
+test('Moonraker: time left keeps counting when the slicer estimate runs out', async () => {
+  const fake = await fakeMoonraker({ info: false });
+  // Like the FLSUN T1: the slicer said 415 s, but at 90% the print has taken 410 s.
+  Object.assign(fake.p, { state: 'printing', filename: 'cube.gcode', progress: 0.9, duration: 410, estimate: 415 });
+  await withDriver(MoonrakerDriver, {}, fake, async (d) => {
+    let s = await waitFor(d, (x) => x.status === 'printing');
+    // Slicer: 5 s left; file progress: 410 / 0.9 − 410 ≈ 46 s; weighted by progress.
+    assert.equal(s.job.remaining, Math.round(0.1 * 5 + 0.9 * (410 / 0.9 - 410)));
+
+    fake.p.duration = 440; // past the slicer estimate, still printing
+    s = await waitFor(d, (x) => x.job?.elapsed === 440);
+    assert.ok(s.job.remaining > 0, `remaining ${s.job.remaining}`);
+  });
+});
+
 test('OctoPrint: status, print lifecycle, files, control, camera', async () => {
   const fake = await fakeOctoPrint({ apiKey: 'KEY' });
   await withDriver(OctoPrintDriver, { apiKey: 'KEY' }, fake, async (d) => {
